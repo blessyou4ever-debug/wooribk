@@ -60,7 +60,7 @@ enum class RelationType(val label: String) {
 }
 
 enum class RecordSource(val label: String) {
-    NOTIFICATION("우리WON알림"),
+    NOTIFICATION("은행 알림"),
     CUSTOM_CSV("양식업로드"),
     WOORI_CSV("우리은행내역"),
     MANUAL("직접입력")

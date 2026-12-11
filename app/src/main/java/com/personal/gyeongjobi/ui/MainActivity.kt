@@ -48,7 +48,10 @@ import com.personal.gyeongjobi.data.FilterConfig
 import com.personal.gyeongjobi.data.RecordStatus
 import com.personal.gyeongjobi.data.RelationType
 import com.personal.gyeongjobi.parser.WooriNotificationParser
+import com.personal.gyeongjobi.parser.AdditionalBank
+import com.personal.gyeongjobi.data.BankNotificationPreferences
 import com.personal.gyeongjobi.service.WooriNotificationService
+import com.personal.gyeongjobi.service.NotificationConnection
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -145,15 +148,21 @@ fun GyeongjobiAppScreen(
     var detectedClipboardText by remember { mutableStateOf<String?>(null) }
 
     val listenerDeclared = remember { isNotificationServiceDeclaredInManifest(context) }
+    val listenerConnected by NotificationConnection.connected.collectAsStateWithLifecycle()
+    val installedVersion = remember(context) {
+        @Suppress("DEPRECATION")
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
+    }
     var hasNotificationAccess by remember {
-        mutableStateOf(isNotificationServiceEnabled(context))
+        mutableStateOf(NotificationConnection.hasAccess(context))
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                hasNotificationAccess = isNotificationServiceEnabled(context)
+                hasNotificationAccess = NotificationConnection.hasAccess(context)
+                if (hasNotificationAccess) NotificationConnection.requestIfNeeded(context)
                 // 클립보드에 '[출금]' 텍스트가 복사되어 있으면 자동 감지
                 val clip = readWithdrawalTextFromClipboard(context)
                 if (clip != null && allExpenses.none { it.rawNotificationText == clip.replace(Regex("\\s+"), " ").trim() }) {
@@ -171,7 +180,7 @@ fun GyeongjobiAppScreen(
                 title = {
                     Column {
                         Text(
-                            text = "경조비 가계부",
+                            text = "경조비 가계부" + (installedVersion?.let { " · v$it" } ?: ""),
                             fontWeight = FontWeight.Bold,
                             fontSize = 19.sp
                         )
@@ -234,6 +243,17 @@ fun GyeongjobiAppScreen(
                 .padding(innerPadding)
                 .background(MaterialTheme.colorScheme.background)
         ) {
+            if (listenerDeclared && hasNotificationAccess && !listenerConnected) {
+                Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("알림 접근은 허용됨 · 연결 대기", modifier = Modifier.weight(1f), fontSize = 12.sp)
+                        TextButton(onClick = { NotificationConnection.requestIfNeeded(context) }) {
+                            Text("다시 연결")
+                        }
+                    }
+                }
+            }
             if (listenerDeclared && !hasNotificationAccess) {
                 NotificationPermissionBanner(
                     onOpenSettings = {
@@ -390,7 +410,7 @@ fun NotificationPermissionBanner(onOpenSettings: () -> Unit) {
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "우리WON뱅킹 알림 연동 권한이 필요합니다",
+                    text = "은행 앱 알림 연동 권한이 필요합니다",
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
                     color = Color(0xFF4E342E)
@@ -477,7 +497,7 @@ fun PendingTabScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "우리WON뱅킹에서 설정 금액(5만/10만/20만원 등)이 개인에게 출금되면 이곳에 표시됩니다. 알림 문구를 복사해 붙여넣거나 공유하기로 보내도 자동 분석됩니다.",
+                        text = "연동 은행에서 설정 금액이 개인에게 송금되면 후보가 여기에 표시됩니다. 우리WON뱅킹 알림은 복사·공유로도 분석할 수 있습니다.",
                         fontSize = 13.sp,
                         color = Color(0xFF78909C)
                     )
@@ -1031,6 +1051,8 @@ fun BackupAndSettingsTabScreen(
     hasNotificationAccess: Boolean,
     onOpenNotificationSettings: () -> Unit
 ) {
+    val context = LocalContext.current
+    val bankPreferences = remember(context) { BankNotificationPreferences(context) }
     var customManWonInput by remember { mutableStateOf("") }
     val todayCompact = remember { LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE) }
 
@@ -1255,6 +1277,34 @@ fun BackupAndSettingsTabScreen(
                     }
                     OutlinedButton(onClick = onOpenNotificationSettings) {
                         Text("권한 설정 열기")
+                    }
+                }
+            }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = Color.White)
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("다른 은행 알림 · 시험 지원", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        "우리WON뱅킹은 그대로 작동합니다. 사용하는 은행만 켜세요. " +
+                            "송금 완료·받는 분·금액이 명확한 알림을 확인 대기로 저장합니다. " +
+                            "추가 은행은 알림 수신 시각을 사용합니다.",
+                        fontSize = 12.sp
+                    )
+                    AdditionalBank.entries.forEach { bank ->
+                        var enabled by remember(bank) { mutableStateOf(bankPreferences.isEnabled(bank)) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(bank.displayName)
+                            Switch(checked = enabled, onCheckedChange = {
+                                bankPreferences.setEnabled(bank, it)
+                                enabled = it
+                            })
+                        }
                     }
                 }
             }
